@@ -1,0 +1,31 @@
+# Supply the three bucket names with --set-string at install time.
+# GKE Workload Identity provides Application Default Credentials.
+serviceAccount:
+  create: false
+  name: mimir
+
+minio:
+  enabled: false
+
+gateway:
+  enabled: true
+  service:
+    type: ClusterIP
+
+mimir:
+  structuredConfig:
+    multitenancy_enabled: false
+    blocks_storage:
+      backend: gcs
+      gcs:
+        bucket_name: ""
+    ruler_storage:
+      backend: gcs
+      gcs:
+        bucket_name: ""
+    alertmanager_storage:
+      backend: gcs
+      gcs:
+        bucket_name: ""
+    limits:
+      compactor_blocks_retention_period: 30d
