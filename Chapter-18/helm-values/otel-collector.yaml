@@ -1,0 +1,126 @@
+mode: daemonset
+fullnameOverride: otel-collector
+
+# Autopilot restricts host filesystem mounts. Collect node stats via kubelet.
+presets:
+  kubeletMetrics:
+    enabled: true
+
+extraEnvs:
+  - name: COLLECTOR_NODE_NAME
+    valueFrom:
+      fieldRef:
+        fieldPath: spec.nodeName
+
+# GKE Autopilot allows read-only hostPath mounts under /var/log.
+extraVolumes:
+  - name: pod-logs
+    hostPath:
+      path: /var/log/pods
+      type: Directory
+
+extraVolumeMounts:
+  - name: pod-logs
+    mountPath: /var/log/pods
+    readOnly: true
+
+image:
+  repository: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-k8s
+command:
+  name: otelcol-k8s
+
+service:
+  enabled: true
+  type: ClusterIP
+
+ports:
+  otlp:
+    hostPort: null
+  otlp-http:
+    hostPort: null
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+
+config:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          # Accept traffic through the Service and kubectl port-forward.
+          endpoint: 0.0.0.0:4318
+    filelog/containers:
+      include:
+        - /var/log/pods/*/*/*.log
+      exclude:
+        - /var/log/pods/observability_otel-collector-*_*/*/*.log
+      start_at: end
+      include_file_path: true
+      operators:
+        - type: container
+    jaeger: null
+    prometheus: null
+    prometheus/kube_state_metrics:
+      config:
+        scrape_configs:
+          - job_name: kube-state-metrics
+            scrape_interval: 30s
+            static_configs:
+              - targets: ["kube-state-metrics.observability.svc.cluster.local:8080"]
+    zipkin: null
+  processors:
+    resource/log_node:
+      attributes:
+        - key: k8s.node.name
+          action: upsert
+          value: "${env:COLLECTOR_NODE_NAME}"
+    resource/node_identity:
+      attributes:
+        - key: service.name
+          action: upsert
+          value: gke-kubelet
+        - key: service.instance.id
+          action: upsert
+          value: "${env:COLLECTOR_NODE_NAME}"
+  exporters:
+    debug: null
+    otlp/tempo:
+      endpoint: tempo-distributor.observability.svc.cluster.local:4317
+      tls:
+        insecure: true
+    otlphttp/loki:
+      endpoint: http://loki-gateway.observability.svc.cluster.local/otlp
+    otlphttp/mimir:
+      endpoint: http://mimir-gateway.observability.svc.cluster.local/otlp
+  service:
+    pipelines:
+      logs:
+        receivers: [filelog/containers]
+        processors: [memory_limiter, resource/log_node, batch]
+        exporters: [otlphttp/loki]
+      logs/apps:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlphttp/loki]
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlp/tempo]
+      metrics:
+        # The kubeletMetrics preset adds its receiver to this pipeline.
+        receivers: []
+        processors: [memory_limiter, resource/node_identity, batch]
+        exporters: [otlphttp/mimir]
+      metrics/apps:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlphttp/mimir]
+      metrics/kube_state_metrics:
+        receivers: [prometheus/kube_state_metrics]
+        processors: [memory_limiter, batch]
+        exporters: [otlphttp/mimir]
